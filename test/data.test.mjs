@@ -134,3 +134,29 @@ test("same request at the same time is loaded once",async function(){
  var nvdCalls=calls.slice(before).filter(function(u){return /cveId=CVE-2026-10777/.test(u.url)});
  assert.equal(nvdCalls.length,1,"NVD asked "+nvdCalls.length+" times");
 });
+
+test("downloads: stalled, endless and refused answers end with a clear message",async function(){
+ var old=globalThis.fetch,ms=data.LIMITS.ms,by=data.LIMITS.bytes,seen=[];
+ try{
+  data.LIMITS.ms=60;data.LIMITS.bytes=2e5;
+  var cut=function(o){return new Promise(function(a,b){o.signal.addEventListener("abort",function(){b(new Error("aborted"))})})};
+  globalThis.fetch=function(u,o){seen.push(o);return cut(o)};
+  await assert.rejects(api("/api/packages?eco=npm&name=never-answers"),/api\.osv\.dev took too long/);
+  globalThis.fetch=async function(u,o){return new Response(new ReadableStream({start:function(c){c.enqueue(new TextEncoder().encode("{"));o.signal.addEventListener("abort",function(){c.error(new Error("aborted"))})}}))};
+  await assert.rejects(api("/api/packages?eco=npm&name=stalls-half-way"),/took too long/);
+  globalThis.fetch=async function(){return new Response(new ReadableStream({pull:function(c){c.enqueue(new Uint8Array(65536))}}))};
+  await assert.rejects(api("/api/packages?eco=npm&name=endless"),/too large/);
+  globalThis.fetch=async function(){return new Response("no",{status:503})};
+  await assert.rejects(api("/api/packages?eco=npm&name=down"),/HTTP 503/);
+  assert.ok(seen.every(function(o){return o.credentials==="omit"&&o.referrerPolicy==="no-referrer"}));
+ }finally{globalThis.fetch=old;data.LIMITS.ms=ms;data.LIMITS.bytes=by}
+});
+test("every download goes through the time limit",async function(){
+ var src=(await import("node:fs")).readFileSync(new URL("../public/data.js",import.meta.url),"utf8");
+ assert.equal((src.match(/\bfetch\(/g)||[]).length,1);
+});
+test("breach text is cleaned quickly, even when hostile",function(){
+ assert.equal(data.strip('In <a href="https://x.test/'+"a".repeat(400)+'">May</a> &amp; June'),"In May & June");
+ var t=Date.now();["<".repeat(3e6),"<a".repeat(1e6),"<"+"a ".repeat(1e6),"&lt;".repeat(1e6)].forEach(data.strip);
+ assert.ok(Date.now()-t<500,"took "+(Date.now()-t)+" ms");
+});

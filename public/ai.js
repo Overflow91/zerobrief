@@ -84,7 +84,7 @@ export function parse(text,items){
  }).filter(function(e){return e.heading&&e.paragraphs.length});
  var ov=noUrls(j.overview,1500);if(!ov||!ev.length)throw bad;
  var src=items.filter(function(n,i){return used[i]});if(!src.length)src=items.slice(0,10);
- return {title:noUrls(j.title,140)||"Daily cyber security brief",overview:ov,events:ev,links:src.slice(0,20).map(function(n){return {title:n.title+" ("+n.source+")",url:n.url}})};
+ return {title:"Your cyber security brief: "+new Date().toLocaleDateString("en-US",{year:"numeric",month:"long",day:"numeric"}),overview:ov,events:ev,links:src.slice(0,20).map(function(n){return {title:n.title+" ("+n.source+")",url:n.url}})};
 }
 export async function ownBrief(c,items){
  items=items.filter(function(n){return /^https:\/\//.test(n.url||"")}).slice(0,30);

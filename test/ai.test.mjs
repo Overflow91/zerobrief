@@ -44,6 +44,7 @@ test("hostile answers: no invented links, no web addresses, wrong shapes refused
  var b=ai.parse("Sure!\n```json\n"+evil+"\n```",ITEMS),t=JSON.stringify(b);
  assert.ok(t.indexOf("evil.test")<0,t);assert.deepEqual(b.links.map(function(l){return l.url}),["https://a.test/1"]);
  assert.deepEqual(Object.keys(b).sort(),["events","links","overview","title"]);
+ assert.match(b.title,/^Your cyber security brief: [A-Z][a-z]+ \d+, \d{4}$/);
  ["","no json","[]","{}",'{"events":[]}','{"overview":"x","events":"no"}','{"overview":"x","events":[null]}'].forEach(function(x){assert.throws(function(){ai.parse(x,ITEMS)},/expected form/)});
  var big=ai.parse(JSON.stringify({title:"t".repeat(9e3),overview:"o".repeat(9e3),events:Array(50).fill({heading:"h".repeat(9e3),paragraphs:Array(20).fill("p".repeat(9e3))})}),ITEMS);
  assert.ok(JSON.stringify(big).length<80000);
