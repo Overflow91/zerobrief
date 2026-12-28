@@ -5,6 +5,8 @@
 // The relay's /api/ answers are network-first with the last good copy as the offline fallback.
 var VERSION="zerobrief-shell-v3",API=VERSION+"-api";
 var SHELL=["./","index.html","app.js","data.js","ai.js","cvemap.js","manifest.webmanifest","icon.svg","icon-192.png","icon-512.png"];
+// Falls back to the saved copy when the network is slow, not only when it is off.
+function net(req,ms){return Promise.race([fetch(req),new Promise(function(a,b){setTimeout(function(){b(new Error("slow"))},ms)})])}
 function put(name,req,res){if(res&&res.ok&&res.type==="basic"){var c=res.clone();caches.open(name).then(function(x){return x.put(req,c)}).catch(function(){})}return res}
 self.addEventListener("install",function(e){e.waitUntil(caches.open(VERSION).then(function(c){return c.addAll(SHELL)}).then(function(){return self.skipWaiting()}))});
 // Remove caches from older versions only (keeps this version's shell and API caches).
@@ -13,13 +15,13 @@ self.addEventListener("fetch",function(e){
  var req=e.request,u=new URL(req.url);
  if(req.method!=="GET"||u.origin!==location.origin)return;
  if(u.pathname.indexOf("/api/")===0){
-  e.respondWith(fetch(req).then(function(r){return put(API,req,r)}).catch(function(){return caches.match(req,{cacheName:API}).then(function(r){return r||Response.error()})}));
+  e.respondWith(net(req,20000).then(function(r){return put(API,req,r)}).catch(function(){return caches.match(req,{cacheName:API}).then(function(r){return r||Response.error()})}));
   return;
  }
- if(req.mode==="navigate"){e.respondWith(fetch(req).then(function(r){return put(VERSION,"index.html",r)}).catch(function(){return caches.match("index.html",{cacheName:VERSION})}));return}
+ if(req.mode==="navigate"){e.respondWith(net(req,8000).then(function(r){return put(VERSION,"index.html",r)}).catch(function(){return caches.match("index.html",{cacheName:VERSION}).then(function(r){return r||fetch(req)})}));return}
  e.respondWith(caches.match(req,{cacheName:VERSION}).then(function(hit){
-  var net=fetch(req).then(function(r){return put(VERSION,req,r)});
-  if(hit){e.waitUntil(net.catch(function(){}));return hit}
-  return net;
+  var fresh=fetch(req).then(function(r){return put(VERSION,req,r)});
+  if(hit){e.waitUntil(fresh.catch(function(){}));return hit}
+  return fresh;
  }));
 });

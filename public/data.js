@@ -62,6 +62,26 @@ export var status={waiting:0,stale:false,listeners:[]};
 function emit(){status.listeners.forEach(function(f){try{f(status)}catch(e){}})}
 export function onStatus(f){status.listeners.push(f)}
 
+// ---- downloads: every request has a time limit and a size limit, so a stalled or broken source can't leave a tab loading.
+export var LIMITS={ms:20000,nvdMs:60000,bytes:15e6,nvdBytes:80e6};
+function host(u){return /^https?:/.test(u)?new URL(u).hostname:"the ZeroBrief service"}
+async function get(url,init,ms,max){
+ var ac=new AbortController(),t=setTimeout(function(){ac.abort()},ms||LIMITS.ms);max=max||LIMITS.bytes;
+ try{
+  var r=await fetch(url,Object.assign({},init,{signal:ac.signal,credentials:"omit",referrerPolicy:"no-referrer"}));
+  if(!r.ok){if(r.body)r.body.cancel().catch(function(){});return {ok:false,status:r.status}}
+  if(+r.headers.get("content-length")>max)throw new Error("too large");
+  var rd=r.body.getReader(),a=[],n=0,x;
+  while(!(x=await rd.read()).done){n+=x.value.length;if(n>max){rd.cancel().catch(function(){});throw new Error("too large")}a.push(x.value)}
+  var j=JSON.parse(await new Blob(a).text());
+  return {ok:true,status:r.status,json:async function(){return j}};
+ }catch(e){
+  if(ac.signal.aborted)throw new Error(host(url)+" took too long to answer");
+  if(e.message==="too large")throw new Error("The answer from "+host(url)+" was too large");
+  throw e;
+ }finally{clearTimeout(t)}
+}
+
 // ---- NVD: one request at a time, at most 5 in any 30 seconds (NVD's limit without a key)
 var hist=[],chain=Promise.resolve();
 function sleep(ms){return new Promise(function(r){setTimeout(r,ms)})}
@@ -72,7 +92,7 @@ function nvd(params){
    for(var tries=0;;tries++){
     for(;;){var n=Date.now();hist=hist.filter(function(t){return n-t<cfg.nvdWindow});if(hist.length<cfg.nvdLimit)break;await sleep(cfg.nvdWindow-(n-hist[0])+50)}
     hist.push(Date.now());
-    var r=await fetch(NVD+params);
+    var r=await get(NVD+params,null,LIMITS.nvdMs,LIMITS.nvdBytes);
     if(r.ok)return await r.json();
     if(tries<2&&(r.status===403||r.status===429||r.status===503)){hist=hist.concat([Date.now(),Date.now(),Date.now(),Date.now(),Date.now()]);continue}
     throw new Error("NVD returned HTTP "+r.status);
@@ -92,7 +112,7 @@ function q(o){return Object.keys(o).filter(function(k){return o[k]!==undefined&&
 // ---- CISA KEV (GitHub mirror of the official feed; cisa.gov blocks browser requests)
 async function kevAll(){
  return cached("kev",6*H,async function(){
-  var r=await fetch(KEV_URL);if(!r.ok)throw new Error("CISA KEV returned HTTP "+r.status);
+  var r=await get(KEV_URL);if(!r.ok)throw new Error("CISA KEV returned HTTP "+r.status);
   var j=await r.json();
   var rows=(j.vulnerabilities||[]).map(function(v){return {id:v.cveID,added:v.dateAdded,vendor:v.vendorProject||"",product:v.product||"",name:v.vulnerabilityName||"",descr:(v.shortDescription||"").slice(0,2000),action:(v.requiredAction||"").slice(0,1000),due:v.dueDate||"",ransom:v.knownRansomwareCampaignUse==="Known"?1:0}});
   rows.sort(function(a,b){return a.added<b.added?1:a.added>b.added?-1:a.id<b.id?1:-1});
@@ -187,19 +207,19 @@ async function epss(ids){
  var out={},miss=[];
  ids.forEach(function(id){var m=EPS.get(id);if(m&&now()-m.t<6*H){if(m.v)out[id]=m.v}else miss.push(id)});
  for(var i=0;i<miss.length;i+=100){
-  var ch=miss.slice(i,i+100),r=await fetch(EPSS+"?cve="+ch.join(","));if(!r.ok)continue;
+  var ch=miss.slice(i,i+100),r=await get(EPSS+"?cve="+ch.join(","));if(!r.ok)continue;
   var j=await r.json(),t=now();(j.data||[]).forEach(function(x){out[x.cve]={e:+x.epss,p:+x.percentile};EPS.set(x.cve,{v:out[x.cve],t:t})});
   ch.forEach(function(id){if(!out[id])EPS.set(id,{v:null,t:t})});
  }
  return out;
 }
 // Short title for a CVE without spending NVD requests: KEV name, recent list, else OSV.
-async function osvRec(id){return cached("osv:"+id,D,async function(){var r=await fetch(OSV+"vulns/"+encodeURIComponent(id));if(r.status===404)return null;if(!r.ok)throw new Error("OSV returned HTTP "+r.status);return r.json()})}
+async function osvRec(id){return cached("osv:"+id,D,async function(){var r=await get(OSV+"vulns/"+encodeURIComponent(id));if(r.status===404)return null;if(!r.ok)throw new Error("OSV returned HTTP "+r.status);return r.json()})}
 async function brief48(){try{var h=await cached("h48",15*M,null,{cacheOnly:true});return new Map((h||[]).map(function(c){return [c.id,c]}))}catch(e){return new Map()}}
 async function epssTop(){
  return cached("epsstop",6*H,async function(){
   var y=new Date(now()).getUTCFullYear(),data=[];
-  for(var k=0;k<2&&data.length<40;k++){var r=await fetch(EPSS+"?q=CVE-"+(y-k)+"&epss-gt=0.1&order=!epss&limit=100");if(!r.ok)throw new Error("EPSS returned HTTP "+r.status);data=data.concat(((await r.json()).data||[]).filter(function(x){return CVEID.test(x.cve)}))}
+  for(var k=0;k<2&&data.length<40;k++){var r=await get(EPSS+"?q=CVE-"+(y-k)+"&epss-gt=0.1&order=!epss&limit=100");if(!r.ok)throw new Error("EPSS returned HTTP "+r.status);data=data.concat(((await r.json()).data||[]).filter(function(x){return CVEID.test(x.cve)}))}
   data.sort(function(a,b){return b.epss-a.epss});data=data.slice(0,40);
   var km=await kevMap(),recent=await brief48();
   var items=await Promise.all(data.map(async function(x){
@@ -216,7 +236,7 @@ async function cve(id){
  var o=await cached("cve:"+id,D,async function(){
   var rec=null,refs=[];
   try{var j=await nvd("cveId="+encodeURIComponent(id)),v=(j.vulnerabilities||[])[0];if(v){rec=fromNvd(v.cve);refs=(v.cve.references||[]).map(function(r){return r.url})}}catch(e){rec=null}
-  if(!rec){var r=await fetch(CVEORG+encodeURIComponent(id));if(r.ok){var cj=await r.json();rec=fromCveOrg(cj);refs=(((cj.containers||{}).cna||{}).references||[]).map(function(x){return x.url});if(rec)rec.source="CVE.org"}}
+  if(!rec){var r=await get(CVEORG+encodeURIComponent(id));if(r.ok){var cj=await r.json();rec=fromCveOrg(cj);refs=(((cj.containers||{}).cna||{}).references||[]).map(function(x){return x.url});if(rec)rec.source="CVE.org"}}
   if(!rec)return {error:"not found"};
   rec.refs=refs.filter(function(u){return /^https:\/\//.test(u||"")}).slice(0,8);
   return rec;
@@ -240,7 +260,7 @@ async function packages(p){
  return cached("pkg:"+eco+"|"+name+"|"+ver,6*H,async function(){
   var body={package:{name:name,ecosystem:eco}};if(ver)body.version=ver;
   var all=[],tok="";
-  for(var i=0;i<5;i++){var b=Object.assign({},body);if(tok)b.page_token=tok;var r=await fetch(OSV+"query",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(b)});if(!r.ok)throw new Error("OSV returned HTTP "+r.status);var j=await r.json();all=all.concat(j.vulns||[]);tok=j.next_page_token;if(!tok)break}
+  for(var i=0;i<5;i++){var b=Object.assign({},body);if(tok)b.page_token=tok;var r=await get(OSV+"query",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(b)});if(!r.ok)throw new Error("OSV returned HTTP "+r.status);var j=await r.json();all=all.concat(j.vulns||[]);tok=j.next_page_token;if(!tok)break}
   var rows=all.map(function(v){
    var cveId=(v.aliases||[]).concat([v.id]).filter(function(a){return CVEID.test(a)})[0]||"",fixed=[],sev="";
    (v.affected||[]).forEach(function(a){if(a.package&&a.package.name!==name)return;(a.ranges||[]).forEach(function(r){(r.events||[]).forEach(function(e){if(e.fixed&&fixed.indexOf(e.fixed)<0)fixed.push(e.fixed)})});var ds=a.database_specific||{};if(!sev&&ds.severity)sev=String(ds.severity)});
@@ -253,10 +273,11 @@ async function packages(p){
 }
 
 // ---- Have I Been Pwned breaches (the public breach list, no key)
-function strip(s){return String(s||"").replace(/<[^>]+>/g," ").replace(/&quot;/g,'"').replace(/&#39;|&apos;/g,"'").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&amp;/g,"&").replace(/\s+/g," ").trim()}
+// Length limits keep this fast on hostile text such as thousands of "<" in a row.
+export function strip(s){return String(s||"").slice(0,20000).replace(/<[^<>]{1,1000}>/g," ").replace(/&quot;/g,'"').replace(/&#39;|&apos;/g,"'").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&amp;/g,"&").replace(/\s+/g," ").trim()}
 async function breaches(p){
  var all=await cached("hibp",D,async function(){
-  var r=await fetch(HIBP);if(!r.ok)throw new Error("Have I Been Pwned returned HTTP "+r.status);
+  var r=await get(HIBP);if(!r.ok)throw new Error("Have I Been Pwned returned HTTP "+r.status);
   var cut=new Date(now()-365*D).toISOString().slice(0,10);
   return ((await r.json())||[]).filter(function(b){return b&&b.Name&&String(b.AddedDate||"").slice(0,10)>=cut}).map(function(b){return {name:String(b.Name).slice(0,80),title:strip(b.Title||b.Name).slice(0,120),domain:String(b.Domain||"").slice(0,120),bdate:String(b.BreachDate||"").slice(0,10),adate:String(b.AddedDate||"").slice(0,19),cnt:+b.PwnCount||0,descr:strip(b.Description).slice(0,1500),classes:(b.DataClasses||[]).slice(0,25).join("|"),verified:b.IsVerified?1:0,spam:b.IsSpamList?1:0,fab:b.IsFabricated?1:0}}).sort(function(a,b){return a.adate<b.adate?1:-1});
  });
@@ -274,7 +295,7 @@ async function kev(p){
 }
 
 // ---- news, brief and trivia through the relay Worker
-async function relay(path,ttl){return cached("r:"+path,ttl,async function(){var r=await fetch(cfg.relay+path);if(!r.ok)throw new Error("HTTP "+r.status);return r.json()})}
+async function relay(path,ttl){return cached("r:"+path,ttl,async function(){var r=await get(cfg.relay+path);if(!r.ok)throw new Error("HTTP "+r.status);return r.json()})}
 async function feeds(){
  var ids=[];for(var i=0;i<19;i++)ids.push(i);
  return Promise.all(ids.map(function(i){return relay("/api/feed?i="+i,15*M).catch(function(e){return {name:FEED_NAMES[i]||"",items:[],err:e.message}})}));

@@ -37,6 +37,8 @@ browser can't.
 - **Cache**: every answer is kept in memory and in Cache Storage with a time limit (10 minutes for CVE pages,
   6 hours for KEV and EPSS, 1 day for breaches and single CVEs). Requests for the same thing at the same time share
   one download. When a source is down the last saved answer is shown and the header says the data is offline.
+- **Downloads**: every request goes through `get()`, which stops after 20 seconds (60 for NVD) and refuses answers that
+  are far too large, so one stalled source can't leave a tab loading.
 - **NVD limit**: NVD allows 5 requests per 30 seconds without a key. All NVD calls go through one queue that
   never goes over that, and backs off on 403/429/503.
 - **6-month window**: NVD accepts 120 days per query, so the window is split into two ranges. NVD returns results
@@ -65,6 +67,7 @@ browser can't.
 - **Cron** `*/5 0 * * *` runs 12 times between 00:00 and 00:55 UTC. Runs 0 to 4 gather
   headlines from 3 feeds each, runs 5 to 10 make the brief and trivia (retrying if one failed). Each run does one
   small job so it stays inside the free plan's CPU limit.
+- **The date in the brief's title** is written by the Worker (`dayTitle()`), never by the AI.
 - **AI models** are tried in order: Mistral Small 3.1 (JSON mode), Llama 3.3 70B, Llama 4 Scout. If all fail, the
   brief lists the top headlines and says so.
 

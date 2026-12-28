@@ -31,7 +31,7 @@ test("daily cron: headlines in 5 steps, then brief and trivia once a day",async 
  for(var m=0;m<25;m+=5)await daily(e,m);
  var hl=JSON.parse(e.KV.m.get("hl:"+today));assert.ok(hl.length>=1);
  await daily(e,25);
- var b=JSON.parse(e.KV.m.get("brief"));assert.equal(b.title,"T");assert.equal(b.links.length,1);
+ var b=JSON.parse(e.KV.m.get("brief"));assert.equal(b.title,"Daily cyber security brief: "+new Date().toLocaleDateString("en-US",{timeZone:"UTC",year:"numeric",month:"long",day:"numeric"}));assert.equal(b.links.length,1);
  await daily(e,30);
  var t=JSON.parse(e.KV.m.get("trivia"));assert.equal(t.qs[0].answer,2);
  var gen=b.generated;await daily(e,35);assert.equal(JSON.parse(e.KV.m.get("brief")).generated,gen);
@@ -41,7 +41,7 @@ test("brief falls back to headlines when AI fails, errors are generic",async fun
  var e=env();e.AI.run=async function(){throw new Error("no model")};
  for(var m=0;m<25;m+=5)await daily(e,m);
  await daily(e,25);
- var b=JSON.parse(e.KV.m.get("brief"));assert.ok(b.err);assert.ok(b.events.length>=1);
+ var b=JSON.parse(e.KV.m.get("brief"));assert.ok(b.err);assert.match(b.title,/^Daily cyber security brief: [A-Z][a-z]+ \d+, \d{4}$/);assert.ok(b.events.length>=1);
  var bad={KV:{get:async function(){throw new Error("secret detail")}}};
  var r=await worker.fetch(req("/api/brief"),bad);assert.match((await r.json()).error,/Something went wrong/);
 });

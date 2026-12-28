@@ -82,6 +82,8 @@ function jx(t,a,b){var i=t.indexOf(a),k=t.lastIndexOf(b);if(i<0||k<i)throw new E
 function lk(n){return {title:n.title+" ("+n.source+")",url:n.url}}
 async function kget(env,k){var v=await env.KV.get(k);return v?JSON.parse(v):null}
 async function kput(env,k,v,ttl){await env.KV.put(k,JSON.stringify(v),ttl?{expirationTtl:ttl}:undefined)}
+// The date in the title is written here, never by the AI: models have copied a wrong date from the news.
+function dayTitle(){return "Daily cyber security brief: "+new Date().toLocaleDateString("en-US",{timeZone:"UTC",year:"numeric",month:"long",day:"numeric"})}
 function day(ms){return new Date(ms).toISOString().slice(0,10)}
 // Headlines for the brief, gathered 3 feeds per cron run so each run stays inside the free CPU limit.
 async function gather(env,step){
@@ -152,9 +154,9 @@ export async function makeBrief(env){
   j=check(j);
   var used={};j.events.forEach(function(e){(e.sources||[]).forEach(function(n){used[n]=1})});
   var links=items.filter(function(n,i){return used[i+1]}).map(lk);if(!links.length)links=items.slice(0,10).map(lk);
-  out={title:j.title,overview:j.overview,events:j.events.map(function(e){return {heading:e.heading,paragraphs:e.paragraphs,from:e.from}}),links:links,generated:Date.now(),hours:hrs};
+  out={title:dayTitle(),overview:j.overview,events:j.events.map(function(e){return {heading:e.heading,paragraphs:e.paragraphs,from:e.from}}),links:links,generated:Date.now(),hours:hrs};
  }catch(e){
-  out={title:"Daily cyber security brief",overview:"The AI summary could not be generated, so these are the top headlines instead.",events:items.slice(0,7).map(function(n){return {heading:noUrl(n.title,200),paragraphs:[noUrl(n.summary||n.source,600)]}}),links:items.slice(0,10).map(lk),generated:Date.now(),hours:hrs,err:"AI summary unavailable"};console.error("brief AI failed:",e);
+  out={title:dayTitle(),overview:"The AI summary could not be generated, so these are the top headlines instead.",events:items.slice(0,7).map(function(n){return {heading:noUrl(n.title,200),paragraphs:[noUrl(n.summary||n.source,600)]}}),links:items.slice(0,10).map(lk),generated:Date.now(),hours:hrs,err:"AI summary unavailable"};console.error("brief AI failed:",e);
  }
  await kput(env,"brief",out);
 }
