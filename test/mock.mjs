@@ -7,7 +7,7 @@ var SEVS=[[9.8,"CRITICAL"],[7.5,"HIGH"],[5.3,"MEDIUM"],[3.1,"LOW"],null];
 export var CVES=[];
 for(var i=0;i<1000;i++){
  var pub=NOW-i*4.4*H-60000,s=SEVS[i%5],prod=PRODS[i%4];
- CVES.push({id:"CVE-2026-"+(10000+i),published:new Date(pub).toISOString().slice(0,23),pubMs:pub,sev:s?s[1]:"",kev:i%50===0,
+ CVES.push({id:"CVE-2026-"+(10000+i),published:new Date(pub).toISOString().slice(0,23),pubMs:pub,sev:s?s[1]:"",kev:i%50===0,src:i%4===1?"secure@microsoft.com":"cve@mitre.org",
   cve:{id:"CVE-2026-"+(10000+i),published:new Date(pub).toISOString().slice(0,23),descriptions:[{lang:"en",value:"A "+TYPES[i%5]+" vulnerability in "+prod+" before 7."+i+".1 allows remote attackers to do things."}],
    metrics:s?{cvssMetricV31:[{cvssData:{baseScore:s[0],baseSeverity:s[1],vectorString:"CVSS:3.1/AV:N"}}]}:{},weaknesses:[],configurations:[],references:[{url:"https://example.com/advisory/"+i,tags:i%3===0?["Patch"]:[]}]}});
 }
@@ -21,6 +21,7 @@ function nvd(u){
  var s=p.get("pubStartDate"),e=p.get("pubEndDate");
  if(s){var sm=Date.parse(s+"Z"),em=Date.parse(e+"Z");if(em-sm>120*D+1)return json({},404);list=list.filter(function(c){return c.pubMs>=sm&&c.pubMs<=em})}
  if(p.get("cvssV3Severity"))list=list.filter(function(c){return c.sev===p.get("cvssV3Severity")});
+ if(p.get("sourceIdentifier"))list=list.filter(function(c){return c.src===p.get("sourceIdentifier")});
  if(p.has("hasKev"))list=list.filter(function(c){return c.kev});
  if(p.get("keywordSearch")){var w=p.get("keywordSearch").toLowerCase().split(/\s+/);list=list.filter(function(c){var d=c.cve.descriptions[0].value.toLowerCase();return w.every(function(x){return d.indexOf(x)>=0})})}
  list.sort(function(a,b){return a.pubMs-b.pubMs});
@@ -52,6 +53,8 @@ export async function fetchMock(input,init){
   if(u.pathname==="/api/feed"){var i=+u.searchParams.get("i"),names=["The Hacker News","Krebs on Security"];var nm=i<15?(names[i]||"Feed "+i):["SecurityBrief Australia","Australian Cyber Security Magazine","iTnews","The Guardian"][i-15];
    var {parseFeed}=await import("../worker/relay.js");return json(i===3?{name:"CISA",items:[],err:"HTTP 520"}:{name:nm,items:parseFeed(feedXml(nm,i<15?3:8,i>=15))})}
   if(u.pathname==="/api/brief")return json({title:"Brief",overview:"Things happened.",events:[{heading:"A",paragraphs:["p"]}],links:[],generated:NOW});
+  if(u.pathname==="/api/recap")return json({title:"Week",overview:"A week.",events:[{heading:"A",paragraphs:["p"],from:["X"]}],links:[],generated:NOW});
+  if(u.pathname==="/api/up")return json({ios:{v:"27.3.1",d:"2026-12-15"},macos:{v:"27.3.1",d:"2026-12-15"},win:[],at:NOW});
   if(u.pathname==="/api/trivia")return json({qs:[{question:"Q?",options:["a","b"],answer:0,explanation:"e"}],at:NOW});
  }
  return new Response("not mocked: "+url,{status:599});

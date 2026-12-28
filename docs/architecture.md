@@ -15,7 +15,7 @@ browser can't.
  └──────┬───────────────────────────────┘  /api/trivia   │   /api/trivia    AI trivia   │
         │ direct HTTPS (CORS)            ◄───────────────┤  KV  brief, trivia, headlines│
         ▼                                                │  AI  Workers AI (cron only)  │
- NVD · CISA KEV (GitHub mirror) · FIRST EPSS ·           │  cron */5 0 * * *  (00:00 UTC)│
+ NVD · CISA KEV (GitHub mirror) · FIRST EPSS ·           │  cron */5 0-1 * * *           │
  OSV · CVE.org · Have I Been Pwned                       └──────────────────────────────┘
 ```
 
@@ -24,10 +24,12 @@ browser can't.
 | File | Job |
 | --- | --- |
 | `index.html` | Page shell and all styles (no external fonts, scripts or images). |
-| `app.js` | Tabs: Overview, All CVEs, New (48h), Exploited, Trends, Breaches, Watchlist, News, Daily brief, Trivia, Flagged, Lookup, Packages. Hash routing (`#tab`), the CVE detail drawer, theme toggle, Refresh button (30 s cooldown), install prompt. Watchlist and flagged articles are kept in `localStorage`. |
+| `app.js` | The website's views. Tabs: Overview, All CVEs, New (48h), Exploited, Trends, Breaches, Watchlist, News, Daily brief, Trivia, Flagged, Lookup, Packages. Hash routing (`#tab`), the CVE detail drawer, theme toggle, Refresh button (30 s cooldown), install prompt. Watchlist and flagged articles are kept in `localStorage`. |
 | `data.js` | The data layer. The page calls `api("/api/...")` exactly as it did on the website; `data.js` answers each call from the public APIs. |
 | `ai.js` | Optional "Use your own AI" for the daily brief: talks straight to Ollama, Claude, Gemini or OpenRouter, checks the answer and takes links only from real news items. |
 | `cvemap.js` | Turns NVD and CVE.org records into the page's record shape (title, type, severity, affected product, patch status). Ported from the website so both read the same. |
+| `rules.js` | Fixed rules with no AI or network: `brRate()` (breach impact), `todoBuild()` ("Worth doing today"), `ptSum()` (Patch Tuesday), `sameOrg()` (is this the same company?) and `nvdPlan()` (how a watched name is searched in NVD). |
+| `attack.js` | MITRE ATT&CK technique names, published links from CVEs to techniques, tags for the brief and two quiz questions a day. Also used by the relay. |
 | `sw.js` | Service worker. App files: served from cache and refreshed in the background. Relay answers: network first, last good copy offline. |
 | `_headers` | Security headers and Content Security Policy for the static files. |
 | `manifest.webmanifest`, icons | Install as an app; shortcuts to New, Exploited and Lookup. |
@@ -43,6 +45,8 @@ browser can't.
   never goes over that, and backs off on 403/429/503.
 - **6-month window**: NVD accepts 120 days per query, so the window is split into two ranges. NVD returns results
   oldest first, so `nvdSlice()` reads each range from the end to page newest first.
+- **Saved on the device** (`localStorage`): `watch`, `cvef` and `cvef_bak` (flagged articles), `zb_miss` (quiz questions to retry), `zb_seen`
+  (last visit), `zb_dev` and `zb_done` (to-do list), `ownbrief`, `theme`. Don't rename them, or people lose what they saved.
 - **Overview** loads news, the brief and KEV at the same time as the NVD 48-hour list.
 - **Trends** counts the last 4 weeks by severity in the background (about 2 minutes the first time, then cached
   for a week per finished week).
@@ -56,7 +60,8 @@ browser can't.
 | `/api/packages` | OSV query API |
 | `/api/breaches` | Have I Been Pwned public breach list (no key); news-reported breaches are on the website only |
 | `/api/news`, `/api/sources` | relay `/api/feed?i=0..18` |
-| `/api/brief`, `/api/trivia` | relay |
+| `/api/patch` | NVD, everything Microsoft reported on the release day and the day after |
+| `/api/brief`, `/api/trivia`, `/api/recap`, `/api/up` | relay |
 
 ## Relay Worker (`worker/relay.js`)
 
@@ -64,7 +69,9 @@ browser can't.
   keeps it in memory for 15 minutes. Feed sites block browser requests, which is why this goes through the Worker.
 - `GET /api/brief` and `GET /api/trivia` return what the cron saved in KV today.
 - Everything else is the static files (`run_worker_first` is set only for `/api/*`).
-- **Cron** `*/5 0 * * *` runs 12 times between 00:00 and 00:55 UTC. Runs 0 to 4 gather
+- `GET /api/recap` returns the weekly recap and `GET /api/up` the dates of the newest phone, Mac and Windows updates.
+- **Cron** `*/5 0-1 * * *` runs 24 times between 00:00 and 01:55 UTC. Runs 11 and 12 fetch the update dates, and runs 13,
+  15 and 17 write the recap if this week's is missing. Runs 0 to 4 gather
   headlines from 3 feeds each, runs 5 to 10 make the brief and trivia (retrying if one failed). Each run does one
   small job so it stays inside the free plan's CPU limit.
 - **The date in the brief's title** is written by the Worker (`dayTitle()`), never by the AI.

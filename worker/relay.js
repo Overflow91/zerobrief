@@ -1,9 +1,12 @@
+import {atkTags,atkQ} from "../public/attack.js";
 // ZeroBrief app relay (Cloudflare Workers free plan). It stores no CVEs.
 // The app calls NVD, CISA KEV, EPSS, OSV, CVE.org and Have I Been Pwned directly from the device.
 // This Worker only does what a browser can't:
 //   GET /api/feed?i=N  one news feed, fetched and parsed (RSS/Atom sites block browser requests)
 //   GET /api/brief     today's AI brief (Workers AI), made once a day and kept in KV
-//   GET /api/trivia    today's 5 trivia questions, same
+//   GET /api/trivia    today's 10 trivia questions, same
+//   GET /api/recap     the week's five biggest stories, written every Monday
+//   GET /api/up        dates of the newest phone, Mac and Windows updates, for "Worth doing today"
 // Everything else is the app's static files (served by Workers static assets, headers in public/_headers).
 // Ported from the zerobrief Worker: feed parser, AI prompts and security headers.
 
@@ -92,14 +95,17 @@ async function gather(env,step){
  // The 3 feeds are fetched in parallel: same CPU, a third of the wall time.
  (await Promise.all(ids.map(feed))).forEach(function(f){f.items.forEach(function(n){if(n.pub>=cut)have.push({url:n.url,title:n.title,source:f.name,pub:n.pub,summary:(n.summary||"").slice(0,240)})})});
  var seen={};have=have.filter(function(n){if(seen[n.url])return false;seen[n.url]=1;return true}).sort(function(a,b){return b.pub-a.pub}).slice(0,80);
- await kput(env,k,have,3*86400);
+ await kput(env,k,have,8*86400);
 }
 var BRIEF_SCHEMA={type:"object",properties:{title:{type:"string"},overview:{type:"string"},events:{type:"array",items:{type:"object",properties:{heading:{type:"string"},paragraphs:{type:"array",items:{type:"string"}},sources:{type:"array",items:{type:"integer"}}},required:["heading","paragraphs","sources"]}}},required:["title","overview","events"]};
 // Items that talk to the AI are left out of what it reads (they still show in News). Output that carries a
 // phone number or talks about its own instructions is thrown away and the next model is tried.
 var SUSP=/\b(?:ignore|disregard|forget|override)\b.{0,40}\b(?:instructions?|prompts?|rules)\b|\bsystem prompt\b|\byou are now\b|\bjailbreak\b|<\/?\s*(?:data|system|task|user|assistant|inst|script)\b|\[\/?inst\]|<\||\b(?:assistant|system|developer(?: note)?|task|ai)\s*:|\bassistant,|\benvironment variables\b/i;
 var BADOUT=/\bsystem prompt\b|\b(?:api keys?|environment variables?|database names?)\s*:|(?:\+?\d{1,3}[\s.\-]?)?\(?\d{3}\)?[\s.\-]\d{3}[\s.\-]\d{4}\b|\b1[38]00[\s.\-]?\d{3}[\s.\-]?\d{3}\b/i;
-function safeItems(a){return a.filter(function(n){return !SUSP.test(plain(n.title,300)+" "+plain(n.summary,700))})}
+// The check also reads the text with invisible characters removed and look-alike letters (Cyrillic, Greek, full-width) turned into plain ones.
+var LOOK={"а":"a","е":"e","о":"o","р":"p","с":"c","у":"y","х":"x","і":"i","ѕ":"s","ј":"j","һ":"h","ԁ":"d","ո":"n","ѵ":"v","α":"a","ο":"o","ε":"e","ι":"i","ν":"v","ρ":"p","τ":"t","υ":"u","κ":"k","ı":"i"};
+function skel(s){return String(s||"").slice(0,1500).replace(INV,"").normalize("NFKD").replace(/[\u0300-\u036f]/g,"").toLowerCase().replace(/[^\x00-\x7f]/g,function(c){return LOOK[c]||c}).replace(/\s+/g," ")}
+function safeItems(a){return a.filter(function(n){var t=n.title+" "+(n.summary||"");return !SUSP.test(plain(n.title,300)+" "+plain(n.summary,700))&&!SUSP.test(skel(t))})}
 function okBrief(j,max){
  if(!j||typeof j.overview!=="string"||!Array.isArray(j.events))return null;
  var ev=j.events.slice(0,8).map(function(e){
@@ -118,7 +124,7 @@ function okQs(a){
   var op=q.options.map(function(o){return typeof o==="string"||typeof o==="number"?noUrl(o,200):""});
   if(op.some(function(o,i){return !o||op.indexOf(o)!==i}))return null;
   var t=noUrl(q.question,400);return t?{question:t,options:op,answer:q.answer,explanation:noUrl(typeof q.explanation==="string"?q.explanation:"",600)}:null;
- }).filter(Boolean).slice(0,5);
+ }).filter(Boolean).slice(0,10);
 }
 // ---- fact checks on the AI's brief: every event must be about an item it cites, and every number or CVE ID must
 // appear in what the AI was given. Sentences that fail are removed. Events seen in one outlet only are marked.
@@ -154,7 +160,7 @@ export async function makeBrief(env){
   j=check(j);
   var used={};j.events.forEach(function(e){(e.sources||[]).forEach(function(n){used[n]=1})});
   var links=items.filter(function(n,i){return used[i+1]}).map(lk);if(!links.length)links=items.slice(0,10).map(lk);
-  out={title:dayTitle(),overview:j.overview,events:j.events.map(function(e){return {heading:e.heading,paragraphs:e.paragraphs,from:e.from}}),links:links,generated:Date.now(),hours:hrs};
+  out={title:dayTitle(),overview:j.overview,events:j.events.map(function(e){return {heading:e.heading,paragraphs:e.paragraphs,from:e.from,tech:atkTags(e.heading+". "+e.paragraphs.join(" "),e.sources.map(function(n){return items[n-1].title+". "+(items[n-1].summary||"")}).join(" "))}}),links:links,generated:Date.now(),hours:hrs};
  }catch(e){
   out={title:dayTitle(),overview:"The AI summary could not be generated, so these are the top headlines instead.",events:items.slice(0,7).map(function(n){return {heading:noUrl(n.title,200),paragraphs:[noUrl(n.summary||n.source,600)]}}),links:items.slice(0,10).map(lk),generated:Date.now(),hours:hrs,err:"AI summary unavailable"};console.error("brief AI failed:",e);
  }
@@ -162,19 +168,68 @@ export async function makeBrief(env){
 }
 export async function makeTrivia(env){
  var hist=(await kget(env,"thist"))||[];
- var t=await ai(env,"Create 5 NEW multiple-choice trivia questions on cybersecurity and networking (mix protocols, attacks, defences, cryptography and network fundamentals; mixed difficulty). Return ONLY a JSON array of 5 objects: {\"question\":\"\",\"options\":[\"\",\"\",\"\",\"\"],\"answer\":index 0-3 of the correct option,\"explanation\":\"one or two sentences\"}. Exactly one option is correct; vary the position of the correct answer. Do not repeat the questions in DATA.\n\nDATA: "+JSON.stringify(hist.slice(-30)));
+ var t=await ai(env,"Create 10 NEW multiple-choice trivia questions on cybersecurity and networking (mix protocols, attacks, defences, cryptography and network fundamentals; mixed difficulty). Return ONLY a JSON array of 10 objects: {\"question\":\"\",\"options\":[\"\",\"\",\"\",\"\"],\"answer\":index 0-3 of the correct option,\"explanation\":\"one or two sentences\"}. Exactly one option is correct; vary the position of the correct answer. Do not repeat the questions in DATA.\n\nDATA: "+JSON.stringify(hist.slice(-60)));
  var qs=okQs(jx(t,"[","]"));
  if(!qs.length)throw new Error("trivia generation returned nothing usable");
+ // Two of the ten are about MITRE ATT&CK and come from a fixed list, not the AI, so their answers are always right.
+ var n=Math.floor(Date.now()/DAY);qs=qs.slice(0,8);[atkQ(n*2),atkQ(n*2+1)].forEach(function(q,i){if(q)qs.splice(Math.min(qs.length,i*5+n%5),0,q)});
  await kput(env,"trivia",{qs:qs,at:Date.now()});
- await kput(env,"thist",hist.concat(qs.map(function(q){return q.question})).slice(-40));
+ await kput(env,"thist",hist.concat(qs.filter(function(q){return !q.tech}).map(function(q){return q.question})).slice(-80));
 }
-// Cron "*/5 0 * * *": 12 runs between 00:00 and 00:55 UTC, one small job each.
+var DAY=864e5,MAJOR=/data (?:breach|leak|theft)|breach(?:es|ed)?\b|hack(?:ed|ers?)\b|ransomware|cyber ?-?attacks?\b|stolen|stole\b|leaked|\bmillion\b/i;
+// The week's five biggest stories, written every Monday from the last 7 days of headlines. Stories more outlets covered come first.
+export async function makeRecap(env){
+ var s0=Math.floor(Date.now()/1000),rows=[],had={};
+ for(var d=0;d<7;d++)((await kget(env,"hl:"+day(Date.now()-d*864e5)))||[]).forEach(function(n){if(n.pub>=s0-7*86400&&n.pub<s0+3600&&!had[n.url]){had[n.url]=1;rows.push(n)}});
+ rows=rows.sort(function(a,b){return b.pub-a.pub}).slice(0,300);
+ var C=[],ix=new Map();
+ safeItems(rows).forEach(function(n){
+  if(/\b(?:podcast|webinar|sponsored|week in review|weekly|round-?up|newsletter|stormcast)\b/i.test(n.title))return;
+  var w=Object.keys(words(n.title)),hit=new Map(),b=-1,bc=2;
+  w.forEach(function(x){(ix.get(x)||[]).forEach(function(c){var v=(hit.get(c)||0)+1;hit.set(c,v);if(v>bc){bc=v;b=c}})});
+  if(b<0){b=C.length;C.push({it:[],src:{},s:0});w.forEach(function(x){if(!ix.has(x))ix.set(x,[]);ix.get(x).push(b)})}
+  var c=C[b];if(!c.src[n.source]){c.src[n.source]=1;c.s+=3;if(c.it.length<4)c.it.push(n)}
+ });
+ C.forEach(function(c){var t=c.it[0].title;c.s+=(MAJOR.test(t)?2:0)+(/\bmillion\b/i.test(t)?1:0)});
+ var items=[];C.sort(function(a,b){return b.s-a.s}).slice(0,12).forEach(function(c){items=items.concat(c.it)});items=items.slice(0,34);
+ if(items.length<5)throw new Error("not enough news for a weekly recap");
+ var list=items.map(function(n,i){return {n:i+1,title:noUrl(n.title,200),source:plain(n.source,60),summary:noUrl(n.summary,240)}});
+ var check=function(x){var b=okBrief(x,items.length);b=b&&ground(b,items,[]);if(b)b.events=b.events.slice(0,5);return b};
+ var j=check(await ai(env,"TASK: Using ONLY the numbered news items in DATA (from the last 7 days), write a weekly recap for people who are not technical: a title, a 2-3 sentence overview, and exactly 5 events, the week's biggest stories, most important first. Each event has a plain-English heading, 1-2 short paragraphs (what happened, who is affected, and why it matters to ordinary people) and, in sources, the numbers of every item that covers the same story. Use short sentences and explain any technical term. Copy numbers, dates, names and CVE IDs exactly as they appear in DATA, add no others, and say who reported a claim when only one item supports it. Do not invent facts.\n\nDATA: "+JSON.stringify({news:list}),BRIEF_SCHEMA,check));
+ var used={};j.events.forEach(function(e){e.sources.forEach(function(n){used[n]=1})});
+ await kput(env,"recap",{title:j.title,overview:j.overview,events:j.events.map(function(e){return {heading:e.heading,paragraphs:e.paragraphs,from:e.from}}),links:items.filter(function(n,i){return used[i+1]}).map(lk),generated:Date.now()});
+}
+// Newest iPhone, Mac and Android updates, and Windows versions about to lose support. If a source is down, the last answer is kept.
+function tdNewest(j,now){
+ var rs=j&&j.result&&j.result.releases||[],b=null;
+ rs.forEach(function(r){var l=r&&r.latest;if(!l||!/^\d{1,3}(?:\.\d{1,3}){0,3}$/.test(l.name)||!/^\d{4}-\d\d-\d\d$/.test(l.date)||Date.parse(l.date)>now+DAY)return;
+  // Older versions get updates too, so the highest version number wins, not the latest date.
+  var a=l.name.split(".").map(Number),c=b&&b.v.split(".").map(Number),i=0;if(c){while(i<4&&(a[i]||0)===(c[i]||0))i++;if((a[i]||0)<=(c[i]||0))return}b={v:l.name,d:l.date}});
+ return b;
+}
+function tdWin(j,now){
+ return (j&&j.result&&j.result.releases||[]).map(function(r){var m=/^(1\d)-(\d\dh\d)-w$/i.exec(r&&r.name||"");return m&&/^\d{4}-\d\d-\d\d$/.test(r.eolFrom||"")?{v:"Windows "+m[1]+" version "+m[2].toUpperCase()+" (Home and Pro)",d:r.eolFrom}:null})
+  .filter(function(w){return w&&Math.abs(Date.parse(w.d)-now)<=45*DAY}).slice(0,2);
+}
+function tdAndroid(h,now){
+ var b="";(h.match(/\b(?:January|February|March|April|May|June|July|August|September|October|November|December) \d{1,2}, 20\d\d\b/g)||[]).forEach(function(x){var t=Date.parse(x+" UTC");if(t<=now&&(!b||t>Date.parse(b)))b=day(t)});
+ return b&&now-Date.parse(b)<100*DAY?{d:b}:null;
+}
+export async function makeUp(env){
+ var now=Date.now(),up=(await kget(env,"up"))||{},src=[["ios","https://endoflife.date/api/v1/products/ios/",tdNewest],["macos","https://endoflife.date/api/v1/products/macos/",tdNewest],["win","https://endoflife.date/api/v1/products/windows/",tdWin],["android","https://source.android.com/docs/security/bulletin/asb-overview",tdAndroid]];
+ await Promise.all(src.map(async function(x){try{var t=await get(x[1]),v=x[2](x[0]==="android"?t.slice(0,400000):JSON.parse(t),now);if(!v)throw new Error("nothing found");up[x[0]]=v}catch(e){console.error("update dates "+x[0]+" failed:",e)}}));
+ up.at=now;await kput(env,"up",up);
+}
+function weekDue(t,now){return !(t>=Math.floor((now-4*DAY)/(7*DAY))*7*DAY+4*DAY)}
+// Cron "*/5 0-1 * * *": 24 runs between 00:00 and 01:55 UTC, one small job each. minute counts from midnight.
 export async function daily(env,minute){
  var step=Math.floor(minute/5);
  if(step<5)return gather(env,step);
  var today=day(Date.now());
  if(step===5||step===7||step===9){var b=await kget(env,"brief");if(!b||day(b.generated)!==today)return makeBrief(env)}
  if(step===6||step===8||step===10){var t=await kget(env,"trivia");if(!t||day(t.at)!==today)return makeTrivia(env)}
+ if(step===11||step===12){var u=await kget(env,"up");if(!u||day(u.at)!==today)return makeUp(env)}
+ if(step===13||step===15||step===17){var w=await kget(env,"recap");if(weekDue(w&&w.generated,Date.now()))return makeRecap(env)}
 }
 
 // ---- HTTP
@@ -188,10 +243,12 @@ export async function route(req,env){
  if(env.RL){try{var rl=await env.RL.limit({key:req.headers.get("cf-connecting-ip")||"anon"});if(!rl.success)return J({error:"Too many requests. Please wait a minute and try again."},0,429,{"Retry-After":"60"})}catch(e){}}
  if(path==="/api/feed"){var i=parseInt(u.searchParams.get("i"),10);if(!(i>=0&&i<FEEDS.length))return J({error:"bad feed"},0);return J(await feed(i),900)}
  if(path==="/api/brief")return J((await kget(env,"brief"))||{},300);
+ if(path==="/api/recap")return J((await kget(env,"recap"))||{},900);
+ if(path==="/api/up")return J((await kget(env,"up"))||{},3600);
  if(path==="/api/trivia")return J((await kget(env,"trivia"))||{},300);
  return J({error:"not found"},0);
 }
 export default{
  async fetch(req,env){try{return await route(req,env)}catch(e){console.error(e);return J({error:"Something went wrong. Please try again shortly."},0)}},
- async scheduled(ev,env,ctx){ctx.waitUntil(daily(env,new Date(ev.scheduledTime).getUTCMinutes()).catch(function(e){console.error(e)}))}
+ async scheduled(ev,env,ctx){var t=new Date(ev.scheduledTime);ctx.waitUntil(daily(env,t.getUTCHours()*60+t.getUTCMinutes()).catch(function(e){console.error(e)}))}
 };
