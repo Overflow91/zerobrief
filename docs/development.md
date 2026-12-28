@@ -17,9 +17,9 @@ All outside services (NVD, KEV, EPSS, OSV, CVE.org, HIBP, feeds, Workers AI, KV)
 
 | Test file | Covers |
 | --- | --- |
-| `test/data.test.mjs` | every page request answered by `data.js`, paging across the 6-month window, the NVD rate limit, offline fallback, shared downloads |
+| `test/data.test.mjs` | every page request answered by `data.js`, paging across the 6-month window, the NVD rate limit, offline fallback, shared downloads, download limits, watchlist searches, Patch Tuesday |
 | `test/ai.test.mjs` | "Use your own AI": addresses, key storage, hostile headlines and answers, error messages |
-| `test/relay.test.mjs` | feed parsing, routes, methods, security headers, rate limiting, the daily cron, AI fallback |
+| `test/relay.test.mjs` | feed parsing, routes, methods, security headers, rate limiting, the daily cron, the weekly recap, AI fallback |
 
 ## Run it locally
 
@@ -36,7 +36,7 @@ offline mode is tested on the deployed app.
    `wrangler.jsonc`.
 2. `npx wrangler deploy` creates or updates the `zerobrief-app` Worker. Nothing else in the account changes: the
    website (`zerobrief`), its D1 database and the other Workers are separate.
-3. The brief and trivia appear after the next daily cron run (00:00 to 00:55 UTC).
+3. The brief and trivia appear after the next daily cron run (00:00 to 01:55 UTC).
 
 ## Making changes
 

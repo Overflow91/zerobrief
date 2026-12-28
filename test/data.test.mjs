@@ -160,3 +160,47 @@ test("breach text is cleaned quickly, even when hostile",function(){
  var t=Date.now();["<".repeat(3e6),"<a".repeat(1e6),"<"+"a ".repeat(1e6),"&lt;".repeat(1e6)].forEach(data.strip);
  assert.ok(Date.now()-t<500,"took "+(Date.now()-t)+" ms");
 });
+
+test("watched makers are searched by who reported the flaw, other names by keyword",async function(){
+ var {nvdPlan}=await import("../public/rules.js");
+ assert.equal(nvdPlan("apple ios"),"sourceIdentifier=product-security%40apple.com&keywordSearch=ios");
+ assert.equal(nvdPlan("Mozilla Firefox"),"sourceIdentifier=security%40mozilla.org&keywordSearch=firefox");
+ assert.equal(nvdPlan("microsoft windows 11"),nvdPlan("windows"));
+ assert.equal(nvdPlan("microsoft"),"sourceIdentifier=secure%40microsoft.com");
+ assert.equal(nvdPlan("fortinet"),"keywordSearch=fortinet");
+ assert.equal(nvdPlan("x&noRejected=1#$1"),"keywordSearch=x%26noRejected%3D1%23%241");
+ assert.match(nvdPlan("apple a&b=$1"),/keywordSearch=a%26b%3D%241$/);
+ var w=await api("/api/watch?t="+encodeURIComponent("Microsoft Windows"));
+ assert.equal(w.total,newestIds(function(x){return x.src==="secure@microsoft.com"}).length);
+ assert.equal(w.capped,false);
+});
+test("watchlist: breaches at the watched names, on the first page only",async function(){
+ var w=await api("/api/watch?t=Acme%20Widgets");
+ assert.deepEqual(w.br.map(function(b){return b.t}),["Acme Corp"]);assert.deepEqual(w.br[0].c,["Email addresses","Passwords"]);
+ assert.equal((await api("/api/watch?t=Acme%20Widgets&page=2")).br,undefined);
+ assert.deepEqual((await api("/api/watch?t=zzqqxx")).br,[]);
+ assert.equal((await api("/api/watch?days=7&t=neversearched")).rows,null);
+});
+test("breaches: high impact filter",async function(){
+ assert.equal((await api("/api/breaches?imp=high")).total,1);
+ var b=(await api("/api/breaches")).rows[0];assert.equal(b.kind,"hibp");assert.match(b.when,/^\d{4}-\d\d-\d\d$/);
+});
+test("overview: to-do list and what is new since the last visit",async function(){
+ var o=await api("/api/overview");
+ assert.ok(o.todo.items.some(function(x){return x.k==="ios"&&x.v==="27.3.1"}));
+ assert.ok(o.todo.items.every(function(x){return x.id&&x.e>="2026-12-21"}));
+ assert.ok(o.seen.k.length&&o.seen.b[0][0]==="Acme Corp");
+});
+test("Patch Tuesday and the weekly recap",async function(){
+ var p=await api("/api/patch");
+ assert.equal(new Date(p.last).toISOString(),"2026-12-08T16:00:00.000Z");assert.equal(new Date(p.next).toISOString(),"2027-01-12T16:00:00.000Z");
+ var n=CVES.filter(function(c){return c.src==="secure@microsoft.com"&&c.pubMs>=p.last&&c.pubMs<=p.last+32*36e5}).length;
+ assert.ok(n>0);assert.equal(p.total,n);
+ assert.equal((await api("/api/recap")).title,"Week");
+});
+test("MITRE ATT&CK steps come from the published list only",async function(){
+ var {atkFor,atkHas,atkQ}=await import("../public/attack.js");
+ assert.equal(atkFor("CVE-2026-99999"),null);assert.ok(atkHas("CVE-2021-44228")===!!atkFor("CVE-2021-44228"));
+ for(var i=0;i<400;i++){var q=atkQ(20000+i);assert.ok(q&&q.options.length===4&&new Set(q.options).size===4&&q.options[q.answer])}
+ assert.equal((await api("/api/cve/CVE-2026-10000")).atk,null);
+});

@@ -4,6 +4,8 @@
 // work offline with the last data, and stay inside NVD's public rate limit.
 // News, the daily brief and trivia come from this app's own relay Worker (/api/feed, /api/brief, /api/trivia).
 import {fromNvd,fromCveOrg,titleFrom,SEV,CVEID,NUM,norm,clip} from "./cvemap.js";
+import {sameOrg,brRate,ptDates,ptSum,todoBuild,nvdPlan} from "./rules.js";
+import {atkFor,atkHas} from "./attack.js";
 
 var D=864e5,H=36e5,M=6e4;
 var NVD="https://services.nvd.nist.gov/rest/json/cves/2.0?";
@@ -51,7 +53,7 @@ async function load(key,ttl,loader,opt){
 }
 // Forget cached results (the Refresh button). Big daily lists (KEV, breaches) are kept.
 export async function refresh(){
- var keep=/^(kev|hibp|osv:|cve:)/;
+ var keep=/^(kev|hibp|osv:|cve:|pt:)/;
  Array.from(MEM.keys()).forEach(function(k){if(!keep.test(k))MEM.delete(k)});
  var st=await store();if(!st)return;
  try{(await st.keys()).forEach(function(r){var k=decodeURIComponent(r.url.split("/").pop());if(!keep.test(k))st.delete(r)})}catch(e){}
@@ -178,27 +180,45 @@ async function newest(){
 // ---- watchlist: one NVD keyword search per term and window, merged newest first
 function wterms(s){return (s||"").split("|").map(function(t){return t.toLowerCase().replace(/[^a-z0-9 ._\-]/g," ").replace(/\s+/g," ").trim()}).filter(function(t){return t.length>=2}).slice(0,15)}
 async function watchTerm(t,opt){
- return cached("w:"+t,30*M,async function(){
-  var out=[],ws=windows();
+ // Two names that ask NVD the same thing share one search.
+ var pl=nvdPlan(t);
+ return cached("wt:"+pl,30*M,async function(){
+  var out=[],ws=windows(),cap=false;
   for(var i=0;i<ws.length;i++){
-   var p=range(ws[i])+"&noRejected&keywordSearch="+encodeURIComponent(t),j=await nvd(p+"&resultsPerPage=2000"),tot=j.totalResults||0;
-   if(tot>2000)j=await nvd(p+"&resultsPerPage=2000&startIndex="+(tot-2000));
+   var p=range(ws[i])+"&noRejected&"+pl,j=await nvd(p+"&resultsPerPage=2000"),tot=j.totalResults||0;
+   if(tot>2000)cap=true,j=await nvd(p+"&resultsPerPage=2000&startIndex="+(tot-2000));
    out=out.concat(mapList(j));
   }
-  return out;
+  return {rows:out,cap:cap};
  },opt);
+}
+// Breaches from the past year at the watched names. A product counts for its maker: "Microsoft Teams" finds Microsoft.
+async function watchBr(ts){
+ try{return (await hibpAll()).filter(function(b){var n=b.title.replace(/\([^()]*\)$/,"").trim();return !b.fab&&ts.some(function(t){return sameOrg(t,n)||sameOrg(t,b.name)})}).slice(0,20).map(function(b){return {t:b.title,d:b.when,c:b.classes.split("|").filter(Boolean),n:b.cnt,nt:""}})}catch(e){return []}
 }
 async function watch(p){
  var ts=wterms(p.get("t")),days=Math.min(30,parseInt(p.get("days"))||0),page=Math.max(1,parseInt(p.get("page"))||1);
  if(!ts.length)return {rows:[],total:0,more:false};
- var lists=[],missing=0;
- for(var i=0;i<ts.length;i++){var l=await watchTerm(ts[i],days?{cacheOnly:true}:null);if(l===undefined)missing++;else lists.push(l)}
- if(days&&missing)return {rows:[],total:null,more:false};
+ var lists=[],missing=0,cap=false;
+ for(var i=0;i<ts.length;i++){var l=await watchTerm(ts[i],days?{cacheOnly:true}:null);if(l===undefined)missing++;else{lists.push(l.rows);cap=cap||l.cap}}
+ if(days&&missing)return {rows:null,total:null,more:false};
  var seen=new Set(),all=[],since=days?now()-days*D:0;
  lists.forEach(function(l){l.forEach(function(c){if(!seen.has(c.id)&&(!since||Date.parse(c.published)>=since)){seen.add(c.id);all.push(c)}})});
  all.sort(function(a,b){return a.published<b.published?1:a.published>b.published?-1:0});
  var rows=markKev(all.slice((page-1)*PAGE,page*PAGE).map(function(c){return Object.assign({},c)}),await kevMap());
- return {rows:rows,total:all.length,more:page*PAGE<all.length};
+ var o={rows:rows,total:all.length,more:page*PAGE<all.length,capped:cap};
+ if(!days&&page===1)o.br=await watchBr(ts);
+ return o;
+}
+
+// ---- Patch Tuesday: one NVD request for everything Microsoft reported on the release day and the day after
+async function patchTuesday(){
+ var last=ptDates(now()).last;
+ return cached("pt:"+last,6*H,async function(){
+  var rows=mapList(await nvd(range([last,Math.min(last+32*H,endStamp())])+"&noRejected&sourceIdentifier="+encodeURIComponent("secure@microsoft.com")+"&resultsPerPage=2000"));markKev(rows,await kevMap());
+  var top=rows.slice().sort(function(a,b){return (b.kev?1:0)-(a.kev?1:0)||a.sevIdx-b.sevIdx||(+b.cvss||0)-(+a.cvss||0)}).slice(0,60).map(function(c){return {id:c.id,title:c.title,cvss:c.cvss,affected:String(c.affected).slice(0,60),kev:c.kev}});
+  return ptSum(rows.map(function(c){return [String(c.affected).slice(0,60),c.sevIdx,c.kev?1:0]}),top,now());
+ });
 }
 
 // ---- EPSS
@@ -242,7 +262,7 @@ async function cve(id){
   return rec;
  });
  if(o.error)return o;
- o=Object.assign({},o);var km=await kevMap(),k=km.get(id)||null;o.kev=!!k;o.kevInfo=k;
+ o=Object.assign({},o);var km=await kevMap(),k=km.get(id)||null;o.kev=!!k;o.kevInfo=k;o.atk=atkFor(id);
  try{var os=await osvRec(id);o.packages=osvPackages(os)}catch(e){o.packages=[]}
  return o;
 }
@@ -275,23 +295,27 @@ async function packages(p){
 // ---- Have I Been Pwned breaches (the public breach list, no key)
 // Length limits keep this fast on hostile text such as thousands of "<" in a row.
 export function strip(s){return String(s||"").slice(0,20000).replace(/<[^<>]{1,1000}>/g," ").replace(/&quot;/g,'"').replace(/&#39;|&apos;/g,"'").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&amp;/g,"&").replace(/\s+/g," ").trim()}
-async function breaches(p){
- var all=await cached("hibp",D,async function(){
+async function hibpAll(){
+ return cached("hibp2",D,async function(){
   var r=await get(HIBP);if(!r.ok)throw new Error("Have I Been Pwned returned HTTP "+r.status);
   var cut=new Date(now()-365*D).toISOString().slice(0,10);
-  return ((await r.json())||[]).filter(function(b){return b&&b.Name&&String(b.AddedDate||"").slice(0,10)>=cut}).map(function(b){return {name:String(b.Name).slice(0,80),title:strip(b.Title||b.Name).slice(0,120),domain:String(b.Domain||"").slice(0,120),bdate:String(b.BreachDate||"").slice(0,10),adate:String(b.AddedDate||"").slice(0,19),cnt:+b.PwnCount||0,descr:strip(b.Description).slice(0,1500),classes:(b.DataClasses||[]).slice(0,25).join("|"),verified:b.IsVerified?1:0,spam:b.IsSpamList?1:0,fab:b.IsFabricated?1:0}}).sort(function(a,b){return a.adate<b.adate?1:-1});
+  return ((await r.json())||[]).filter(function(b){return b&&b.Name&&String(b.AddedDate||"").slice(0,10)>=cut}).map(function(b){return {name:String(b.Name).slice(0,80),title:strip(b.Title||b.Name).slice(0,120),domain:String(b.Domain||"").slice(0,120),bdate:String(b.BreachDate||"").slice(0,10),when:String(b.AddedDate||"").slice(0,10),adate:String(b.AddedDate||"").slice(0,19),kind:"hibp",links:[],cnt:+b.PwnCount||0,descr:strip(b.Description).slice(0,1500),classes:(b.DataClasses||[]).slice(0,25).join("|"),verified:b.IsVerified?1:0,spam:b.IsSpamList?1:0,fab:b.IsFabricated?1:0}}).sort(function(a,b){return a.adate<b.adate?1:-1});
  });
+}
+async function breaches(p){
+ var all=await hibpAll(),hi=p.get("imp")==="high";
  var qs=(p.get("q")||"").trim().toLowerCase().slice(0,60),page=Math.max(1,parseInt(p.get("page"))||1);
  var rows=qs?all.filter(function(b){return (b.title+" "+b.domain+" "+b.classes).toLowerCase().indexOf(qs)>=0}):all;
+ if(hi)rows=rows.filter(function(b){return !b.fab&&brRate(b.classes.split("|").filter(Boolean),b.cnt)[0]==="High"});
  var c30=new Date(now()-30*D).toISOString().slice(0,10),l=all.filter(function(b){return b.adate.slice(0,10)>=c30});
- return {rows:rows.slice((page-1)*PAGE,page*PAGE),total:rows.length,last30:{n:l.length,a:l.reduce(function(s,b){return s+b.cnt},0),m:l.reduce(function(s,b){return Math.max(s,b.cnt)},0)}};
+ return {rows:rows.slice((page-1)*PAGE,page*PAGE),total:rows.length,all:all.length,last30:{n:l.length,a:l.reduce(function(s,b){return s+b.cnt},0),m:l.reduce(function(s,b){return Math.max(s,b.cnt)},0)}};
 }
 
 // ---- KEV tab
 async function kev(p){
  var k=await kevAll(),qs=(p.get("q")||"").trim().toLowerCase().slice(0,60),page=Math.max(1,parseInt(p.get("page"))||1),rans=p.get("ransom")==="1";
  var rows=k.rows.filter(function(r){return (!rans||r.ransom)&&(!qs||(r.id+" "+r.vendor+" "+r.product+" "+r.name).toLowerCase().indexOf(qs)>=0)});
- return {rows:rows.slice((page-1)*PAGE,page*PAGE),total:rows.length,meta:k.meta};
+ return {rows:rows.slice((page-1)*PAGE,page*PAGE).map(function(r){return Object.assign({},r,{atk:atkHas(r.id)?1:0})}),total:rows.length,meta:k.meta};
 }
 
 // ---- news, brief and trivia through the relay Worker
@@ -334,11 +358,16 @@ async function overview(){
  var nwP=news(new URLSearchParams()).then(function(n){return n.slice(0,6)},function(){return []});
  var brP=relay("/api/brief",30*M).then(function(b){return b&&b.events?{title:b.title,overview:b.overview,generated:b.generated}:null},function(){return null});
  var kP=kevAll();kP.catch(function(){});
+ var hbP=hibpAll().catch(function(){return null}),upP=relay("/api/up",6*H).catch(function(){return {}});
  var h=await recent48(),cut=now()-D,by={};
  h.forEach(function(c){if(Date.parse(c.published)>=cut)by[c.sevIdx]=(by[c.sevIdx]||0)+1});
  var et=await epssTop().catch(function(){return {items:[]}});
- var k=await kP,since=new Date(now()-7*D).toISOString().slice(0,10),nw=await nwP,br=await brP;
- return {last24:Object.keys(by).map(function(s){return {sev:+s,c:by[s]}}),kevNew7:k.rows.filter(function(r){return r.added>=since}).length,kevLatest:k.rows.slice(0,6),epssTop:et.items.slice(0,6),news:nw,brief:br};
+ var k=await kP,since=new Date(now()-7*D).toISOString().slice(0,10),nw=await nwP,br=await brP,hb=await hbP,up=await upP;
+ // "Worth doing today" uses fixed rules. Without the breach list or the update dates it still works from CISA KEV.
+ var bl=(hb||[]).slice(0,60).map(function(b){return {title:b.title,when:b.when,cnt:b.cnt,hibp:true,ok:!!b.verified&&!b.spam&&!b.fab,kinds:b.classes.split("|").filter(Boolean)}});
+ var todo={items:todoBuild(k.rows,bl,up&&!up.error?up:{},ptDates(now()).last,now())};
+ var seen=hb?{k:k.rows.slice(0,40).map(function(r){return [r.id,r.vendor+" "+r.product]}),b:hb.slice(0,25).map(function(b){return [b.title,b.when]})}:null;
+ return {last24:Object.keys(by).map(function(s){return {sev:+s,c:by[s]}}),kevNew7:k.rows.filter(function(r){return r.added>=since}).length,kevLatest:k.rows.slice(0,6),epssTop:et.items.slice(0,6),news:nw,brief:br,todo:todo,seen:seen};
 }
 // Weekly CVE counts by severity (CVSS v3) for the last 4 weeks, one small NVD request per number.
 // Each finished week is kept for a week, so after the first visit only the current week is re-counted.
@@ -385,6 +414,8 @@ export async function api(path){
  if(r==="/api/trends")return trends();
  if(r==="/api/packages")return packages(p);
  if(r==="/api/brief")return relay("/api/brief",30*M);
+ if(r==="/api/recap")return relay("/api/recap",H);
+ if(r==="/api/patch")return patchTuesday();
  if(r==="/api/trivia")return relay("/api/trivia",30*M);
  if(r.indexOf("/api/cve/")===0){var id=decodeURIComponent(r.slice(9)).toUpperCase();if(!CVEID.test(id))return {error:"bad id"};return cve(id)}
  throw new Error("unknown request");
